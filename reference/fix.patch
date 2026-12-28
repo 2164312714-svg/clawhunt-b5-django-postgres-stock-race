@@ -1,0 +1,45 @@
+diff --git a/workspace/shop/services.py b/workspace/shop/services.py
+index f8a8834..d2f1e55 100644
+--- a/workspace/shop/services.py
++++ b/workspace/shop/services.py
+@@ -1,13 +1,15 @@
+-"""Order placement service.
+-
+-BUG (intentional, for reproduction): stock deduction is a check-then-act
+-sequence without any row lock or atomic update. Under concurrency two
+-requests can both read the same stock value, both pass the check, and
+-both create orders; the later save overwrites the earlier deduction
+-(lost update), so more orders succeed than there is stock for and the
+-final stock no longer matches the number of orders placed.
++"""Order placement service (reference solution).
++
++Fix: lock the product row with SELECT ... FOR UPDATE inside a single
++transaction, so the check and the deduction are serialized at the
++database level. Concurrent requests queue on the row lock; each waiter
++re-reads the stock value committed by its predecessor before deciding,
++so exactly ``stock`` unit orders can succeed and the rest raise
++InsufficientStock. Check, deduction and order creation commit or roll
++back together.
+ """
+ 
++from django.db import transaction
+ from shop.models import Order, Product
+ 
+ 
+@@ -21,10 +23,15 @@ def _validate_qty(qty: int) -> None:
+         raise ValueError(f"qty must be a positive integer, got {qty!r}")
+ 
+ 
++@transaction.atomic
+ def place_order(product_id: int, qty: int) -> Order:
+     _validate_qty(qty)
+-    product = Product.objects.get(pk=product_id)  # no lock: the bug
++    # Single-row lock: no lock-ordering/deadlock concern for one product.
++    # Unknown product_id raises Product.DoesNotExist (view maps to 404);
++    # the atomic block rolls back, leaving stock and orders untouched.
++    product = Product.objects.select_for_update().get(pk=product_id)
+     if product.stock < qty:
++        # Raising inside atomic rolls back; nothing was written yet.
+         raise InsufficientStock(f"stock={product.stock} qty={qty}")
+     product.stock -= qty
+     product.save(update_fields=["stock"])

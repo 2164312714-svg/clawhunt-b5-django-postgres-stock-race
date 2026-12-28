@@ -1,0 +1,6 @@
+# Verified with Django 5.1.15 / psycopg 3.3.11 / pytest 9.2.0 /
+# pytest-django 4.14.0 on Python 3.12.3 (see evidence/verification.log).
+Django>=5.0,<5.2
+psycopg[binary]>=3.1
+pytest>=8.0
+pytest-django>=4.8

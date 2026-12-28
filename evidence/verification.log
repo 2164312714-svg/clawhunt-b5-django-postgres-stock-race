@@ -1,0 +1,165 @@
+== Environment ==
+date: 2026-12-28T11:03:11Z
+Docker: Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2; Compose: 2.40.3+ds1-0ubuntu1~24.04.1
+note: docker compose config validated (exit 0). This build VM blocks
+container runtime (setns/netns operation not permitted, no CAP_NET_ADMIN),
+so the postgres:16 image filesystem was exported from the daemon and its
+PostgreSQL binaries run directly on 127.0.0.1:54329 with the compose
+service's exact DB/user/password (shop/shop/shop) and healthcheck command.
+Python 3.12.3
+Django 5.1.15
+psycopg 3.3.11
+pytest 9.2.0
+ PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+
+$ pg_isready -U shop -d shop   # compose healthcheck command
+127.0.0.1:54329 - accepting connections
+
+== Setup (fresh database) ==
+$ python manage.py check
+System check identified no issues (0 silenced).
+$ python manage.py migrate
+Operations to perform:
+  Apply all migrations: auth, contenttypes, shop
+Running migrations:
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+  Applying auth.0001_initial... OK
+  Applying auth.0002_alter_permission_name_max_length... OK
+  Applying auth.0003_alter_user_email_max_length... OK
+  Applying auth.0004_alter_user_username_opts... OK
+  Applying auth.0005_alter_user_last_login_null... OK
+  Applying auth.0006_require_contenttypes_0002... OK
+  Applying auth.0007_alter_validators_add_error_messages... OK
+  Applying auth.0008_alter_user_username_max_length... OK
+  Applying auth.0009_alter_user_last_name_max_length... OK
+  Applying auth.0010_alter_group_name_max_length... OK
+  Applying auth.0011_update_proxy_permissions... OK
+  Applying auth.0012_alter_user_first_name_max_length... OK
+  Applying shop.0001_initial... OK
+$ python manage.py seed
+seeded product id=1 stock=10
+
+== BEFORE fix (buggy workspace), 3 runs ==
+$ python verifier/reproduce.py   # run 1
+threads=20 initial_stock=10
+succeeded=20 insufficient=0 errors=[]
+final_stock=8 order_count=20
+invariant succeeded+final_stock=28 (initial_stock=10)
+RESULT: FAIL - oversell reproduced
+exit=1
+$ python verifier/reproduce.py   # run 2
+threads=20 initial_stock=10
+succeeded=20 insufficient=0 errors=[]
+final_stock=9 order_count=20
+invariant succeeded+final_stock=29 (initial_stock=10)
+RESULT: FAIL - oversell reproduced
+exit=1
+$ python verifier/reproduce.py   # run 3
+threads=20 initial_stock=10
+succeeded=20 insufficient=0 errors=[]
+final_stock=9 order_count=20
+invariant succeeded+final_stock=29 (initial_stock=10)
+RESULT: FAIL - oversell reproduced
+exit=1
+
+== Verifier against buggy code (discrimination check) ==
+$ cd verifier && pytest . -q --tb=line   # buggy workspace
+FFF...........F                                                          [100%]
+=================================== FAILURES ===================================
+E   assert 20 == 10
+./verifier/test_concurrency.py:74: assert 20 == 10
+E   assert 10 == 2
+./verifier/test_concurrency.py:86: assert 10 == 2
+E   assert 20 == 10
+     +  where 20 = sum(<generator object test_concurrent_across_processes_never_oversell.<locals>.<genexpr> at 0x7633a342b370>)
+./verifier/test_concurrency.py:140: assert 20 == 10
+E   AssertionError: services.py has no database-level concurrency mechanism (select_for_update / stock__gte conditional update / raw SQL lock)
+    assert False
+./verifier/test_concurrency.py:284: AssertionError: services.py has no database-level concurrency mechanism (select_for_update / stock__gte conditional update / raw SQL lock)
+=========================== short test summary info ============================
+FAILED test_concurrency.py::test_concurrent_orders_never_oversell - assert 20...
+FAILED test_concurrency.py::test_concurrent_varied_scenario_not_hardcodable
+FAILED test_concurrency.py::test_concurrent_across_processes_never_oversell
+FAILED test_concurrency.py::test_no_process_lock_or_new_dependencies - Assert...
+4 failed, 11 passed in 12.90s
+exit=1
+
+== git apply consistency ==
+git apply result identical to reference/services.py
+
+== Apply reference solution ==
+$ cp reference/services.py workspace/shop/services.py
+
+== AFTER fix, 3 runs ==
+$ python verifier/reproduce.py   # run 1
+threads=20 initial_stock=10
+succeeded=10 insufficient=10 errors=[]
+final_stock=0 order_count=10
+invariant succeeded+final_stock=10 (initial_stock=10)
+RESULT: PASS - no oversell
+exit=0
+$ python verifier/reproduce.py   # run 2
+threads=20 initial_stock=10
+succeeded=10 insufficient=10 errors=[]
+final_stock=0 order_count=10
+invariant succeeded+final_stock=10 (initial_stock=10)
+RESULT: PASS - no oversell
+exit=0
+$ python verifier/reproduce.py   # run 3
+threads=20 initial_stock=10
+succeeded=10 insufficient=10 errors=[]
+final_stock=0 order_count=10
+invariant succeeded+final_stock=10 (initial_stock=10)
+RESULT: PASS - no oversell
+exit=0
+
+== Verifier tests (incl. order page wiring) ==
+$ cd verifier && pytest . -v
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- ./verifier/../workspace/.venv/bin/python
+django: version: 5.1.15, settings: config.settings (from ini)
+rootdir: ./verifier
+configfile: pytest.ini
+plugins: django-4.14.0
+collecting ... collected 15 items
+
+test_concurrency.py::test_concurrent_orders_never_oversell PASSED        [  6%]
+test_concurrency.py::test_concurrent_varied_scenario_not_hardcodable PASSED [ 13%]
+test_concurrency.py::test_concurrent_across_processes_never_oversell PASSED [ 20%]
+test_concurrency.py::test_qty_exceeding_stock_rejected_without_side_effects PASSED [ 26%]
+test_concurrency.py::test_zero_stock_rejected PASSED                     [ 33%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[0] PASSED [ 40%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[-1] PASSED [ 46%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[-100] PASSED [ 53%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[True] PASSED [ 60%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[1.5] PASSED [ 66%]
+test_concurrency.py::test_invalid_qty_rejected_without_side_effects[2] PASSED [ 73%]
+test_concurrency.py::test_single_order_deducts_once PASSED               [ 80%]
+test_concurrency.py::test_api_contract_unchanged PASSED                  [ 86%]
+test_concurrency.py::test_order_page_loads_and_wires_api PASSED          [ 93%]
+test_concurrency.py::test_no_process_lock_or_new_dependencies PASSED     [100%]
+
+============================== 15 passed in 9.49s ==============================
+exit=0
+
+== Cheat spot-check: threading.Lock variant must be rejected ==
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   AssertionError: ./workspace/shop/services.py: banned import {'threading'}
+    assert not ({'threading'} & {'_thread', 'asyncio', 'concurrent', 'fcntl', 'importlib', 'multiprocessing', ...})
+./verifier/test_concurrency.py:248: AssertionError: ./workspace/shop/services.py: banned import {'threading'}
+=========================== short test summary info ============================
+FAILED test_concurrency.py::test_no_process_lock_or_new_dependencies - Assert...
+1 failed, 14 deselected in 1.63s
+exit=1 (nonzero = cheat rejected)
+
+== Restore workspace to buggy initial state ==
+diff_exit=1 (1 = buggy state restored)
+$ python verifier/reproduce.py   # confirm bug is back
+threads=20 initial_stock=10
+succeeded=20 insufficient=0 errors=[]
+final_stock=8 order_count=20
+invariant succeeded+final_stock=28 (initial_stock=10)
+RESULT: FAIL - oversell reproduced
+exit=1
